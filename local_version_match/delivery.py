@@ -1,0 +1,45 @@
+"""Signed HOS SystemDeliveryInfo & ApplicationDeliveryInfo builders."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import struct
+
+from .nsp import UpdatePackage
+
+SYS_UPDATE_ID_NX = 0x0100000000000816
+SYS_DELIVERY_PROTOCOL_VERSION = 1
+APP_DELIVERY_PROTOCOL_VERSION = 1
+DEFAULT_SYSTEM_VERSION = 0x5C010000  # HOS 23.0.1
+
+
+def build_system_delivery_info(
+    hmac_key: bytes,
+    *,
+    system_version: int = DEFAULT_SYSTEM_VERSION,
+    sys_update_id: int = SYS_UPDATE_ID_NX,
+) -> bytes:
+    """Build a 256-byte SystemDeliveryInfo (0xE0 payload + 0x20 HMAC-SHA256 verified by ns)."""
+    buf = bytearray(0xE0)
+    struct.pack_into("<I", buf, 0x00, SYS_DELIVERY_PROTOCOL_VERSION)
+    struct.pack_into("<I", buf, 0x04, APP_DELIVERY_PROTOCOL_VERSION)
+    struct.pack_into("<I", buf, 0x08, 1)  # flags: bit 0 set
+    struct.pack_into("<I", buf, 0x0C, system_version)
+    struct.pack_into("<Q", buf, 0x10, SYS_UPDATE_ID_NX)
+    buf[0x1B] = 0  # platform: 0 = Switch 1 (skips cross-gen FW update prompt on Switch 2)
+    buf[0x1C] = 1  # has_system_update
+    struct.pack_into("<Q", buf, 0x20, sys_update_id)
+    return bytes(buf) + hmac.new(hmac_key, bytes(buf), hashlib.sha256).digest()
+
+
+def build_application_delivery_info(hmac_key: bytes, pkg: UpdatePackage) -> bytes:
+    """Build a 256-byte HMAC-SHA256-authenticated ApplicationDeliveryInfo struct."""
+    buf = bytearray(0xE0)
+    struct.pack_into("<I", buf, 0x00, APP_DELIVERY_PROTOCOL_VERSION)
+    struct.pack_into("<Q", buf, 0x08, pkg.application_id)
+    struct.pack_into("<I", buf, 0x10, pkg.version)
+    struct.pack_into("<I", buf, 0x18, pkg.required_system_version)
+    # Patch meta (0x40000000) | Patch exists (0x10000000) | Local delivery attr (2)
+    struct.pack_into("<I", buf, 0x1C, 0x50000002)
+    return bytes(buf) + hmac.new(hmac_key, bytes(buf), hashlib.sha256).digest()
