@@ -8,7 +8,7 @@ Send an official update `.nsp` to a Nintendo Switch / Switch 2 using **Match Ver
 - **Wi-Fi adapter** supporting passive monitor scan + STA mode
 - **Files in `switch/`**:
   - `switch/prod.keys` (for LDN encryption & NSP/firmware decryption)
-  - A Switch **firmware `.zip` or extracted firmware folder** inside `switch/` (used to automatically read the `ns` delivery HMAC keys)
+  - A Switch 1 **firmware `.zip` or extracted firmware folder** inside `switch/` (used to automatically read the `ns` delivery HMAC keys)
 - **A valid update `.nsp`**
 
 ## Setup
