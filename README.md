@@ -1,6 +1,6 @@
 # LocalVersionMatch
 
-Send an official update `.nsp` to a Nintendo Switch / Switch 2 using **Match Version with Local Users**
+Send an official update `.nsp` to an unmodified Nintendo Switch / Switch 2 wirelessly using **Match Version with Local Users**
 
 ## Requirements
 
