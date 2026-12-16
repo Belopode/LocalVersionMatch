@@ -11,7 +11,15 @@ from pathlib import Path
 import trio
 
 from .delivery import DEFAULT_SYSTEM_VERSION
-from .link import SenderConfig, TransportHandler, run_sender
+from .link import (
+    DEFAULT_DUMPER_NICKNAME,
+    DEFAULT_SENDER_NICKNAME,
+    DumpConfig,
+    SenderConfig,
+    TransportHandler,
+    run_dumper,
+    run_sender,
+)
 
 
 def _parse_channels(raw: str) -> tuple[int, ...]:
@@ -21,12 +29,42 @@ def _parse_channels(raw: str) -> tuple[int, ...]:
     return channels
 
 
+def _parse_title_id(raw: str) -> int:
+    clean = raw.strip().lower().removeprefix("0x")
+    if len(clean) != 16 or any(c not in "0123456789abcdef" for c in clean):
+        raise argparse.ArgumentTypeError(f"Invalid Title ID {raw!r}: expected 16 hex digits (e.g. 0100d71004694000)")
+    return int(clean, 16)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="local-version-match",
-        description="Send an official Switch update NSP over Local Version Match (LDN + LCS + NIM).",
+        description="Send or dump an official Switch update NSP over Local Version Match (LDN + LCS + NIM).",
     )
-    p.add_argument("nsp", type=Path, help="Path to official Nintendo-signed Update NSP")
+    p.add_argument(
+        "nsp",
+        nargs="?",
+        type=Path,
+        help="Update NSP to send (or output .nsp/directory when used with --dump)",
+    )
+    p.add_argument(
+        "--dump",
+        action="store_true",
+        help="Dump the console's installed update into an .nsp instead of sending",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Output .nsp file or directory for --dump (default: current directory)",
+    )
+    p.add_argument(
+        "--title-id",
+        type=_parse_title_id,
+        default=None,
+        help="Override 16-hex Application ID for --dump (auto-detected from console by default)",
+    )
     p.add_argument(
         "--keys",
         type=Path,
@@ -48,7 +86,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated channels to scan (default: 1,6,11)",
     )
     p.add_argument("--dwell", type=float, default=0.35, help="Scan dwell time per channel in seconds (default: 0.35)")
-    p.add_argument("--nickname", default="UpdaterPC", help="Console nickname shown in lobby")
+    p.add_argument(
+        "--nickname",
+        default=None,
+        help=f"Console nickname shown in lobby (default: {DEFAULT_SENDER_NICKNAME} or {DEFAULT_DUMPER_NICKNAME})",
+    )
     p.add_argument(
         "--sys-ver",
         type=lambda x: int(x, 0),
@@ -68,7 +110,23 @@ def config_from_args(args: argparse.Namespace) -> SenderConfig:
         ifname=args.ifname,
         channels=args.channels,
         dwell=args.dwell,
-        nickname=args.nickname,
+        nickname=args.nickname or DEFAULT_SENDER_NICKNAME,
+        sys_ver=args.sys_ver,
+        verbose=args.verbose,
+    )
+
+
+def dump_config_from_args(args: argparse.Namespace) -> DumpConfig:
+    return DumpConfig(
+        output_path=args.output or args.nsp,
+        title_id=args.title_id,
+        prod_keys_path=args.keys,
+        firmware_path=args.firmware,
+        phy=args.phy,
+        ifname=args.ifname,
+        channels=args.channels,
+        dwell=args.dwell,
+        nickname=args.nickname or DEFAULT_DUMPER_NICKNAME,
         sys_ver=args.sys_ver,
         verbose=args.verbose,
     )
@@ -97,12 +155,22 @@ def run_cli(
     *,
     transport: TransportHandler | None = None,
 ) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.dump and args.nsp is None:
+        parser.error("provide an update .nsp path to send, or use --dump to dump from a console")
+
     configure_logging(args.verbose)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
+    async def _run() -> None:
+        if args.dump:
+            await run_dumper(dump_config_from_args(args), transport=transport)
+        else:
+            await run_sender(config_from_args(args), transport=transport)
+
     try:
-        trio.run(lambda: run_sender(config_from_args(args), transport=transport))
+        trio.run(_run)
     except KeyboardInterrupt:
         pass
     except BaseExceptionGroup as group:

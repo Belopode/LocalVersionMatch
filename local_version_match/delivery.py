@@ -33,13 +33,49 @@ def build_system_delivery_info(
     return bytes(buf) + hmac.new(hmac_key, bytes(buf), hashlib.sha256).digest()
 
 
-def build_application_delivery_info(hmac_key: bytes, pkg: UpdatePackage) -> bytes:
+# ApplicationDeliveryInfo flags (offset +0x1C), checked by ns::CanDeliverApplication:
+#   bit 1  (0x00000002): local delivery enabled (required on both sender and receiver)
+#   bit 28 (0x10000000): patch exists locally (set when sending, clear for a v0 receiver)
+#   bit 30 (0x40000000): patch content meta present
+APP_DELIVERY_FLAGS_HAS_PATCH = 0x50000002
+APP_DELIVERY_FLAGS_NO_PATCH = 0x00000002
+
+
+def build_application_delivery_info_raw(
+    hmac_key: bytes,
+    *,
+    application_id: int,
+    version: int,
+    required_system_version: int = 0,
+    flags: int = APP_DELIVERY_FLAGS_HAS_PATCH,
+) -> bytes:
     """Build a 256-byte HMAC-SHA256-authenticated ApplicationDeliveryInfo struct."""
     buf = bytearray(0xE0)
     struct.pack_into("<I", buf, 0x00, APP_DELIVERY_PROTOCOL_VERSION)
-    struct.pack_into("<Q", buf, 0x08, pkg.application_id)
-    struct.pack_into("<I", buf, 0x10, pkg.version)
-    struct.pack_into("<I", buf, 0x18, pkg.required_system_version)
-    # Patch meta (0x40000000) | Patch exists (0x10000000) | Local delivery attr (2)
-    struct.pack_into("<I", buf, 0x1C, 0x50000002)
+    struct.pack_into("<Q", buf, 0x08, application_id)
+    struct.pack_into("<I", buf, 0x10, version)
+    struct.pack_into("<I", buf, 0x18, required_system_version)
+    struct.pack_into("<I", buf, 0x1C, flags)
     return bytes(buf) + hmac.new(hmac_key, bytes(buf), hashlib.sha256).digest()
+
+
+def build_application_delivery_info(hmac_key: bytes, pkg: UpdatePackage) -> bytes:
+    """Build ApplicationDeliveryInfo for an indexed UpdatePackage."""
+    return build_application_delivery_info_raw(
+        hmac_key,
+        application_id=pkg.application_id,
+        version=pkg.version,
+        required_system_version=pkg.required_system_version,
+        flags=APP_DELIVERY_FLAGS_HAS_PATCH,
+    )
+
+
+def build_receiver_application_delivery_info(hmac_key: bytes, application_id: int) -> bytes:
+    """Build a v0 (no patch installed) ApplicationDeliveryInfo so the console sends its update."""
+    return build_application_delivery_info_raw(
+        hmac_key,
+        application_id=application_id,
+        version=0,
+        required_system_version=0,
+        flags=APP_DELIVERY_FLAGS_NO_PATCH,
+    )

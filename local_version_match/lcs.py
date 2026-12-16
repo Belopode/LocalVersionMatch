@@ -1,19 +1,35 @@
-"""qlaunch LCS control channel client (TCP 55555)."""
+"""qlaunch LCS control channel client (TCP 55555) for sending and dumping updates."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+import socket
 import struct
+from collections.abc import Awaitable, Callable
 
 import trio
 
-from .nim import NimDeliveryServer, recv_exact
+from .delivery import (
+    APP_DELIVERY_FLAGS_HAS_PATCH,
+    build_application_delivery_info_raw,
+    build_receiver_application_delivery_info,
+)
+from .nim import DumpedUpdate, NimDeliveryServer, recv_exact
 from .nsp import UpdatePackage
 
 logger = logging.getLogger("local_version_match")
 
 LCS_CTRL_PORT = 55555
 LCS_PROTOCOL_VERSION = 0x13  # major 1, minor 3
+
+
+@dataclasses.dataclass(frozen=True)
+class AppAnnouncement:
+    application_id: int
+    display_version: str = "0.0.0"
+    nacp_3028: int = 0
+    total_delivery_size: int = 0
 
 
 def lcs_header(msg_type: int, body_len: int) -> bytes:
@@ -26,7 +42,7 @@ def build_client_info_packet(
     nickname: str,
     sys_delivery_info: bytes,
     app_delivery_info: bytes,
-    pkg: UpdatePackage,
+    app: AppAnnouncement | UpdatePackage,
     *,
     step_index: int = 0,
 ) -> bytes:
@@ -45,13 +61,13 @@ def build_client_info_packet(
         + sys_delivery_info
     )
 
-    disp_ver = pkg.display_version.encode("utf-8")[:16].ljust(16, b"\x00")
+    disp_ver = app.display_version.encode("utf-8")[:16].ljust(16, b"\x00")
     app_meta = struct.pack(
         "<QIIQ16s88s",
-        pkg.application_id,
-        pkg.nacp_3028,
+        app.application_id,
+        app.nacp_3028,
         0,
-        pkg.total_delivery_size,
+        app.total_delivery_size,
         disp_ver,
         b"\x00" * 88,
     )
@@ -75,6 +91,56 @@ def _msg_sender_ready(meta_keys: list[bytes]) -> bytes:
     return lcs_header(0x15, len(body)) + body
 
 
+def _msg_receiver_ready(status: int = 2) -> bytes:
+    body = struct.pack("<B7s", status, b"\x00" * 7)
+    return lcs_header(0x17, len(body)) + body
+
+
+async def _handle_common_lcs_msg(
+    stream: trio.SocketStream,
+    msg_type: int,
+    body: bytes,
+    *,
+    nickname: str,
+    sys_delivery_info: bytes,
+    app_delivery_info: bytes,
+    app: AppAnnouncement | UpdatePackage,
+    step_index: int,
+) -> bool:
+    """Handle LCS handshake messages shared by sender and receiver roles. Returns True if handled."""
+    if msg_type == 0x08:  # Join rejected / kicked
+        reason = body[0] if body else -1
+        raise RuntimeError(f"Console rejected or closed session (reason={reason})")
+
+    if msg_type == 0x0A:  # User pressed Start Session -> refresh our client info (0x18)
+        logger.info("Console started session")
+        pkt = build_client_info_packet(
+            0x18, nickname, sys_delivery_info, app_delivery_info, app, step_index=step_index
+        )
+        await stream.send_all(pkt)
+        return True
+
+    if msg_type == 0x0C:  # System update check -> status 2 (no sysupdate needed)
+        await stream.send_all(_msg_sysupdate_reply(2))
+        return True
+
+    if msg_type == 0x0E:  # Unexpected sysupdate offer -> decline gracefully
+        body_0f = struct.pack("<B3s", 2, b"\x00\x00\x00") + sys_delivery_info
+        await stream.send_all(lcs_header(0x0F, len(body_0f)) + body_0f)
+        return True
+
+    if msg_type == 0x10:  # Unexpected sysupdate ack
+        body_11 = struct.pack("<B3s", 2, b"\x00\x00\x00") + b"\x00" * 0x100
+        await stream.send_all(lcs_header(0x11, len(body_11)) + body_11)
+        return True
+
+    if msg_type == 0x12:  # Storage / readiness check -> status 2 (OK)
+        await stream.send_all(_msg_ready_reply(2))
+        return True
+
+    return False
+
+
 async def run_lcs_client(
     *,
     host_ip: str,
@@ -85,7 +151,7 @@ async def run_lcs_client(
     nim_server: NimDeliveryServer,
     ctrl_port: int = LCS_CTRL_PORT,
 ) -> None:
-    """Connect to the Switch LCS host on TCP 55555 and drive the transfer handshake."""
+    """Connect to the Switch LCS host on TCP 55555 and drive an outbound update transfer."""
     stream = await trio.open_tcp_stream(host_ip, ctrl_port)
     async with stream:
         join_pkt = build_client_info_packet(
@@ -106,32 +172,17 @@ async def run_lcs_client(
 
             if msg_type == 0x07:  # Join accepted
                 logger.info('Joined lobby as "%s" (v%s) — press "Start Session" on console', nickname, pkg.display_version)
-
-            elif msg_type == 0x08:  # Join rejected / kicked
-                reason = body[0] if body else -1
-                raise RuntimeError(f"Console rejected or closed session (reason={reason})")
-
-            elif msg_type == 0x0A:  # User pressed Start Session -> send 0x18 refresh
-                logger.info("Console started session")
-                pkt = build_client_info_packet(
-                    0x18, nickname, sys_delivery_info, app_delivery_info, pkg, step_index=step_index
-                )
-                await stream.send_all(pkt)
-
-            elif msg_type == 0x0C:  # System update check -> status 2 (no sysupdate)
-                await stream.send_all(_msg_sysupdate_reply(2))
-
-            elif msg_type == 0x0E:  # Unexpected sysupdate offer
-                body_0f = struct.pack("<B3s", 2, b"\x00\x00\x00") + sys_delivery_info
-                await stream.send_all(lcs_header(0x0F, len(body_0f)) + body_0f)
-
-            elif msg_type == 0x10:
-                body_11 = struct.pack("<B3s", 2, b"\x00\x00\x00") + b"\x00" * 0x100
-                await stream.send_all(lcs_header(0x11, len(body_11)) + body_11)
-
-            elif msg_type == 0x12:  # Storage / readiness check -> status 2 (OK)
-                await stream.send_all(_msg_ready_reply(2))
-
+            elif await _handle_common_lcs_msg(
+                stream,
+                msg_type,
+                body,
+                nickname=nickname,
+                sys_delivery_info=sys_delivery_info,
+                app_delivery_info=app_delivery_info,
+                app=pkg,
+                step_index=step_index,
+            ):
+                continue
             elif msg_type == 0x14:  # Transfer start: role 1 = sender, role 2 = receiver
                 if len(body) < 24:
                     raise ValueError(f"Short LCS 0x14 message ({len(body)} bytes)")
@@ -150,7 +201,109 @@ async def run_lcs_client(
                     0x18, nickname, sys_delivery_info, app_delivery_info, pkg, step_index=step_index
                 )
                 await stream.send_all(pkt)
-
             elif msg_type == 0x1C:  # Session complete
                 logger.info("Transfer complete — console is finishing installation")
                 break
+
+
+PatchDownloader = Callable[[str, list[bytes]], Awaitable[DumpedUpdate]]
+
+
+async def run_lcs_receiver(
+    *,
+    host_ip: str,
+    nickname: str,
+    application_id: int,
+    sys_delivery_info: bytes,
+    app_hmac_key: bytes,
+    download_patch: PatchDownloader,
+    ctrl_port: int = LCS_CTRL_PORT,
+) -> DumpedUpdate:
+    """Connect to the Switch LCS host as a v0 receiver and dump its installed update."""
+    app_ann = AppAnnouncement(application_id=application_id)
+    app_info = build_receiver_application_delivery_info(app_hmac_key, application_id)
+    dumped: DumpedUpdate | None = None
+
+    stream = await trio.open_tcp_stream(host_ip, ctrl_port)
+    async with stream:
+        join_pkt = build_client_info_packet(
+            0x05, nickname, sys_delivery_info, app_info, app_ann, step_index=0
+        )
+        await stream.send_all(join_pkt)
+        step_index = 0
+
+        while True:
+            try:
+                hdr = await recv_exact(stream, 8)
+            except EOFError:
+                break
+
+            _, msg_type, _, body_len = struct.unpack(">BBHI", hdr)
+            body = await recv_exact(stream, body_len) if body_len > 0 else b""
+            logger.debug("LCS <- 0x%02x (%d bytes)", msg_type, body_len)
+
+            if msg_type == 0x07:  # Join accepted
+                logger.info(
+                    'Joined lobby as "%s" (dumping 0x%016x) — press "Start Session" on console',
+                    nickname,
+                    application_id,
+                )
+            elif await _handle_common_lcs_msg(
+                stream,
+                msg_type,
+                body,
+                nickname=nickname,
+                sys_delivery_info=sys_delivery_info,
+                app_delivery_info=app_info,
+                app=app_ann,
+                step_index=step_index,
+            ):
+                continue
+            elif msg_type == 0x14:  # Role notice (receiver waits for 0x16 carrying sender IP + meta_keys)
+                role = body[0] if body else -1
+                if role == 1:
+                    raise RuntimeError("Console assigned sender role — it may not have an update installed")
+            elif msg_type == 0x16:  # Receiver transfer start
+                # Layout: [role:1][0x04,0x14:2][flags:1][meta_count:1][pad:3]
+                #         [sender_ip:4][recv_ip:4][app_id:8BE][meta_keys:16*meta_count]
+                if len(body) < 24:
+                    raise ValueError(f"Short LCS 0x16 message ({len(body)} bytes)")
+                meta_count = body[4]
+                if meta_count < 1 or len(body) < 24 + meta_count * 16:
+                    raise ValueError(f"Invalid LCS 0x16 meta_count={meta_count} (len={len(body)})")
+                sender_ip = socket.inet_ntoa(body[8:12])
+                meta_keys = [body[24 + i * 16 : 40 + i * 16] for i in range(meta_count)]
+
+                # Acknowledge readiness (0x17), then pull NCAs from the console's NIM server (TCP 55556)
+                await stream.send_all(_msg_receiver_ready(2))
+                logger.info("Pulling update from %s:%d (%d meta key(s)) ...", sender_ip, 55556, meta_count)
+                dumped = await download_patch(sender_ip, meta_keys)
+
+                # Report the dumped patch version in 0x18 so the host closes cleanly with 0x1C
+                step_index += 1
+                app_ann = AppAnnouncement(
+                    application_id=dumped.application_id,
+                    display_version=dumped.display_version,
+                    nacp_3028=dumped.nacp_3028,
+                    total_delivery_size=dumped.total_size,
+                )
+                app_info = build_application_delivery_info_raw(
+                    app_hmac_key,
+                    application_id=dumped.application_id,
+                    version=dumped.version,
+                    required_system_version=dumped.required_system_version,
+                    flags=APP_DELIVERY_FLAGS_HAS_PATCH,
+                )
+                pkt = build_client_info_packet(
+                    0x18, nickname, sys_delivery_info, app_info, app_ann, step_index=step_index
+                )
+                await stream.send_all(pkt)
+            elif msg_type == 0x1C:  # Session complete
+                logger.info("Console closed transfer session cleanly")
+                break
+
+    if dumped is None:
+        raise RuntimeError(
+            f"Session ended without a transfer (does the console have an update installed for 0x{application_id:016x}?)"
+        )
+    return dumped
