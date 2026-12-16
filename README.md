@@ -30,7 +30,7 @@ If you use a firewall (e.g. `ufw`), make sure incoming TCP `55556` is allowed on
 
 ## Usage
 
-### Send an update `.nsp`
+### Send an update
 
 1. On your Switch / Switch 2: highlight the game → press **`+`** → **Software Update** → **Match Version with Local Users** → **Next** → **Create Group**.
 2. On Linux:
@@ -39,7 +39,7 @@ If you use a firewall (e.g. `ufw`), make sure incoming TCP `55556` is allowed on
    ```
 3. Once `Updater` appears in the console's group, select **Start Session**.
 
-### Dump an installed update `.nsp`
+### Dump an installed update
 
 1. On your Switch / Switch 2: highlight the updated game → press **`+`** → **Software Update** → **Match Version with Local Users** → **Next** → **Create Group**.
 2. On Linux:
