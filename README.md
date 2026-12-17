@@ -60,3 +60,8 @@ sudo -E .venv/bin/python main.py --dump -o dumped.nsp --phy phy0 -v
 # Custom prod.keys / firmware path and verbose logging
 sudo -E .venv/bin/python main.py update.nsp --keys ~/prod.keys --firmware ~/Firmware.zip -v
 ```
+
+## Credits
+
+- [kinnay/LDN](https://github.com/kinnay/LDN)
+- [Switchbrew](https://switchbrew.org/)
