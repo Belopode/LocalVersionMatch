@@ -218,14 +218,16 @@ class NimDeliveryClient:
         self,
         stream: trio.SocketStream,
         content_id: bytes,
-        content_type: int,
         dest_path: Path,
         expected_sha256: bytes,
         expected_size: int,
         t_start: float,
+        *,
+        exclude_from_progress: bool = False,
     ) -> int:
-        # GetContent request payload is 24 bytes: 16B ContentId + 1B content_type + 7B zero pad
-        arg = content_id + bytes([content_type]) + b"\x00" * 7
+        # 24-byte GetContent payload: 16B ContentId + 1B exclude_from_progress flag + 7B pad.
+        # Setting bit 0 skips adding streamed bytes to the console's on-screen progress counter.
+        arg = content_id + bytes([1 if exclude_from_progress else 0]) + b"\x00" * 7
         await self._send_req(stream, NIM_MSG_GET_CONTENT, arg)
         data_size = await self._recv_rsp_header(stream, NIM_MSG_GET_CONTENT)
         if expected_size and data_size != expected_size:
@@ -293,14 +295,19 @@ class NimDeliveryClient:
                 cnmt_cid = pci[32:48]
                 sz_lo, sz_hi = struct.unpack_from("<IH", pci, 48)
                 cnmt_size = sz_lo | (sz_hi << 32)
-                cnmt_type = pci[54]
 
-                # 2. Download and parse .cnmt.nca to discover every NCA belonging to the update
+                # 2. Download and parse .cnmt.nca (excluded from progress until total size is known)
                 cnmt_name = f"{cnmt_cid.hex()}.cnmt.nca"
                 cnmt_path = work_dir / cnmt_name
                 if cnmt_cid not in seen_cids:
                     total_size += await self._get_content(
-                        stream, cnmt_cid, cnmt_type, cnmt_path, cnmt_sha256, cnmt_size, t_start
+                        stream,
+                        cnmt_cid,
+                        cnmt_path,
+                        cnmt_sha256,
+                        cnmt_size,
+                        t_start,
+                        exclude_from_progress=True,
                     )
                     seen_cids.add(cnmt_cid)
                     dumped_files.append((cnmt_name, cnmt_path))
@@ -311,7 +318,7 @@ class NimDeliveryClient:
 
                 # Skip DeltaFragment entries — full patch dumps only pull complete NCAs
                 content_entries = [c for c in meta.contents if c.content_type != CONTENT_TYPE_DELTA]
-                expected_total = cnmt_size + sum(c.size for c in content_entries)
+                expected_total = sum(c.size for c in content_entries)
                 await self._update_progress(stream, expected_total)
 
                 # 3. Download each NCA and fetch its common ticket (.tik + .cert) if titlekey-encrypted
@@ -321,7 +328,7 @@ class NimDeliveryClient:
                     nca_name = f"{entry.content_id.hex()}.nca"
                     nca_path = work_dir / nca_name
                     total_size += await self._get_content(
-                        stream, entry.content_id, entry.content_type, nca_path, entry.sha256, entry.size, t_start
+                        stream, entry.content_id, nca_path, entry.sha256, entry.size, t_start
                     )
                     seen_cids.add(entry.content_id)
                     dumped_files.append((nca_name, nca_path))
