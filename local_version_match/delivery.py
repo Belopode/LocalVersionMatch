@@ -27,7 +27,11 @@ def build_system_delivery_info(
     struct.pack_into("<I", buf, 0x08, 1)  # flags: bit 0 set
     struct.pack_into("<I", buf, 0x0C, system_version)
     struct.pack_into("<Q", buf, 0x10, SYS_UPDATE_ID_NX)
-    buf[0x1B] = 0  # platform: 0 = Switch 1 (skips cross-gen FW update prompt on Switch 2)
+    # 0xFF in +0x18/+0x19 marks system-update delivery incompatible in ns::CanDeliverSystemUpdate,
+    # preventing spurious FW update prompts on both Switch 1 and Switch 2 (any firmware).
+    buf[0x18] = 0xFF
+    buf[0x19] = 0xFF
+    buf[0x1B] = 0  # platform: 0 = Switch 1 (valid on both Switch 1 and Switch 2)
     buf[0x1C] = 1  # has_system_update
     struct.pack_into("<Q", buf, 0x20, sys_update_id)
     return bytes(buf) + hmac.new(hmac_key, bytes(buf), hashlib.sha256).digest()
