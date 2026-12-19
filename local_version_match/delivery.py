@@ -11,7 +11,9 @@ from .nsp import UpdatePackage
 SYS_UPDATE_ID_NX = 0x0100000000000816
 SYS_DELIVERY_PROTOCOL_VERSION = 1
 APP_DELIVERY_PROTOCOL_VERSION = 1
-DEFAULT_SYSTEM_VERSION = 0x5C010000  # HOS 23.0.1
+# 0 keeps pc.system_version <= host.system_version so lcs::SelectHost never triggers
+# host handover (msg 0x0b); dump mode raises this dynamically from the host's msg 0x09.
+DEFAULT_SYSTEM_VERSION = 0
 
 
 def build_system_delivery_info(

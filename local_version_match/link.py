@@ -304,7 +304,6 @@ async def run_dumper(
 
     prod_keys = load_keyfile(config.prod_keys_path)
     sys_hmac_key, app_hmac_key = extract_delivery_hmac_keys(config.firmware_path, prod_keys)
-    sys_info = build_system_delivery_info(sys_hmac_key, system_version=config.sys_ver)
 
     out_arg = config.output_path.expanduser() if config.output_path else None
     if out_arg is not None and out_arg.suffix.lower() == ".nsp":
@@ -341,9 +340,10 @@ async def run_dumper(
                 host_ip=host_ip,
                 nickname=config.nickname,
                 application_id=app_id,
-                sys_delivery_info=sys_info,
+                sys_hmac_key=sys_hmac_key,
                 app_hmac_key=app_hmac_key,
                 download_patch=_download,
+                system_version=config.sys_ver,
             )
 
             final_path = explicit_file if explicit_file is not None else work_parent / _format_dump_filename(dumped)

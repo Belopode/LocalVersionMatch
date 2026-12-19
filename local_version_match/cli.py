@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--sys-ver",
         type=lambda x: int(x, 0),
         default=DEFAULT_SYSTEM_VERSION,
-        help="Advertised system version (default: 0x5C010000; use 0 on older Switch 1 firmware)",
+        help="Advertised system version (default: 0; auto-matched from host when dumping)",
     )
     p.add_argument("-v", "--verbose", action="store_true", help="Enable verbose debug logging")
     return p

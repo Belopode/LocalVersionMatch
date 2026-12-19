@@ -12,8 +12,10 @@ import trio
 
 from .delivery import (
     APP_DELIVERY_FLAGS_HAS_PATCH,
+    DEFAULT_SYSTEM_VERSION,
     build_application_delivery_info_raw,
     build_receiver_application_delivery_info,
+    build_system_delivery_info,
 )
 from .nim import DumpedUpdate, NimDeliveryServer, recv_exact
 from .nsp import UpdatePackage
@@ -96,6 +98,29 @@ def _msg_receiver_ready(status: int = 2) -> bytes:
     return lcs_header(0x17, len(body)) + body
 
 
+def _parse_msg09_required_system_version(body: bytes, application_id: int) -> int:
+    """Extract the highest required_system_version for `application_id` from an LCS 0x09 roster."""
+    if len(body) < 8:
+        return 0
+    app_count = body[0]
+    off = 8
+    max_req = 0
+    for _ in range(app_count):
+        if off + 0x88 > len(body):
+            break
+        delivery_count = body[off]
+        off += 0x88
+        for _ in range(delivery_count):
+            if off + 0x100 > len(body):
+                return max_req
+            app_id = struct.unpack_from("<Q", body, off + 0x08)[0]
+            req_sys_ver = struct.unpack_from("<I", body, off + 0x18)[0]
+            if app_id == application_id and req_sys_ver > max_req:
+                max_req = req_sys_ver
+            off += 0x100
+    return max_req
+
+
 async def _handle_common_lcs_msg(
     stream: trio.SocketStream,
     msg_type: int,
@@ -111,6 +136,11 @@ async def _handle_common_lcs_msg(
     if msg_type == 0x08:  # Join rejected / kicked
         reason = body[0] if body else -1
         raise RuntimeError(f"Console rejected or closed session (reason={reason})")
+
+    if msg_type == 0x0B:  # Host handover (triggered if pc.system_version > console.system_version)
+        raise RuntimeError(
+            "Console requested LDN host handover (msg 0x0b) — advertised system version is higher than console firmware"
+        )
 
     if msg_type == 0x0A:  # User pressed Start Session -> refresh our client info (0x18)
         logger.info("Console started session")
@@ -214,12 +244,15 @@ async def run_lcs_receiver(
     host_ip: str,
     nickname: str,
     application_id: int,
-    sys_delivery_info: bytes,
+    sys_hmac_key: bytes,
     app_hmac_key: bytes,
     download_patch: PatchDownloader,
+    system_version: int = DEFAULT_SYSTEM_VERSION,
     ctrl_port: int = LCS_CTRL_PORT,
 ) -> DumpedUpdate:
     """Connect to the Switch LCS host as a v0 receiver and dump its installed update."""
+    current_sys_ver = system_version
+    sys_delivery_info = build_system_delivery_info(sys_hmac_key, system_version=current_sys_ver)
     app_ann = AppAnnouncement(application_id=application_id)
     app_info = build_receiver_application_delivery_info(app_hmac_key, application_id)
     dumped: DumpedUpdate | None = None
@@ -248,6 +281,12 @@ async def run_lcs_receiver(
                     nickname,
                     application_id,
                 )
+            elif msg_type == 0x09:  # Lobby roster: match host app's required_system_version (<= host FW)
+                req_ver = _parse_msg09_required_system_version(body, application_id)
+                if req_ver > current_sys_ver:
+                    current_sys_ver = req_ver
+                    sys_delivery_info = build_system_delivery_info(sys_hmac_key, system_version=current_sys_ver)
+                    logger.debug("Adjusted receiver system_version to 0x%08x from host roster", current_sys_ver)
             elif await _handle_common_lcs_msg(
                 stream,
                 msg_type,
